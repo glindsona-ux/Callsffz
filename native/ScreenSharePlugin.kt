@@ -105,7 +105,9 @@ class ScreenSharePlugin : Plugin() {
                 // Esta sala extra SÓ publica a tela: não pode mexer no áudio do celular. Sem isso ela pegava o "foco de áudio"
                 // (pausava a música) e puxava o som pro alto-falante em vez do fone. NoAudioHandler = não toca em nada de áudio.
                 if (sala != null) limpar()   // sobrou transmissão antiga: derruba ANTES de começar a nova (sem corrida)
-                val r = LiveKit.create(context.applicationContext, opcoes, LiveKitOverrides(audioOptions = AudioOptions(audioHandler = NoAudioHandler())))
+                val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {   // pesado (WebRTC): fora da thread principal, senão os botões travam
+                    LiveKit.create(context.applicationContext, opcoes, LiveKitOverrides(audioOptions = AudioOptions(audioHandler = NoAudioHandler())))
+                }
                 sala = r
                 kotlinx.coroutines.withTimeout(20000) { r.connect(url, token) }   // nunca fica preso: no máx. 20 s
                 kotlinx.coroutines.withTimeout(20000) { r.localParticipant.setScreenShareEnabled(true, dados) }   // SDK 2.12.x: recebe direto o resultado da permissão
@@ -337,6 +339,6 @@ class ScreenSharePlugin : Plugin() {
         sala = null
         // Nunca trava: se o LiveKit demorar pra despublicar, desconecta mesmo assim (desconectar já derruba a captura).
         try { kotlinx.coroutines.withTimeoutOrNull(2000) { r?.localParticipant?.setScreenShareEnabled(false) } } catch (e: Throwable) {}
-        try { r?.disconnect() } catch (e: Throwable) {}
+        try { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { r?.disconnect() } } catch (e: Throwable) {}   // pesado: fora da thread principal
     }
 }

@@ -63,7 +63,6 @@ class ScreenSharePlugin : Plugin() {
         if (call.getString("url").isNullOrEmpty() || call.getString("token").isNullOrEmpty()) {
             call.reject("faltam url/token"); return
         }
-        if (sala != null) { escopo.launch { limpar() } }   // sobrou transmissão antiga: derruba e começa limpa
         val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         startActivityForResult(call, mpm.createScreenCaptureIntent(), "aoPermitirTela")
     }
@@ -102,10 +101,11 @@ class ScreenSharePlugin : Plugin() {
                 )
                 // Esta sala extra SÓ publica a tela: não pode mexer no áudio do celular. Sem isso ela pegava o "foco de áudio"
                 // (pausava a música) e puxava o som pro alto-falante em vez do fone. NoAudioHandler = não toca em nada de áudio.
+                if (sala != null) limpar()   // sobrou transmissão antiga: derruba ANTES de começar a nova (sem corrida)
                 val r = LiveKit.create(context.applicationContext, opcoes, LiveKitOverrides(audioOptions = AudioOptions(audioHandler = NoAudioHandler())))
                 sala = r
-                r.connect(url, token)
-                r.localParticipant.setScreenShareEnabled(true, dados)   // SDK 2.12.x: recebe direto o resultado da permissão
+                kotlinx.coroutines.withTimeout(20000) { r.connect(url, token) }   // nunca fica preso: no máx. 20 s
+                kotlinx.coroutines.withTimeout(20000) { r.localParticipant.setScreenShareEnabled(true, dados) }   // SDK 2.12.x: recebe direto o resultado da permissão
                 val d = medirTela()
                 ultimaDim = d.first.toString() + "x" + d.second.toString()
                 vigiarGiro()

@@ -20,6 +20,7 @@ import android.view.Display
 import android.view.WindowManager
 import android.media.projection.MediaProjectionManager
 import androidx.activity.result.ActivityResult
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
@@ -135,6 +136,7 @@ class ScreenSharePlugin : Plugin() {
     fun servico(call: PluginCall) {
         val ligar = call.getBoolean("ligar", true) ?: true
         if (ligar) {
+            pedirBluetooth()   // Android 12+: sem essa permissão o Bluetooth nem aparece na lista de saídas e não dá pra rotear o som pra ele
             val r = JSObject()
             r.put("ativo", ligarServicoDeVoz())
             call.resolve(r)
@@ -234,10 +236,23 @@ class ScreenSharePlugin : Plugin() {
         else -> "externo"
     }
 
+    private var pediuBluetooth = false
+
+    private fun temBluetooth(): Boolean =
+        Build.VERSION.SDK_INT < 31 || ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+
+    /** Android 12+: BLUETOOTH_CONNECT é permissão de execução. Só estava no manifesto e nunca era pedida, então o fone Bluetooth não funcionava. */
+    private fun pedirBluetooth() {
+        if (temBluetooth() || pediuBluetooth) return
+        pediuBluetooth = true
+        try { ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 7002) } catch (e: Throwable) {}
+    }
+
     @Suppress("DEPRECATION")
     @PluginMethod
     fun saidas(call: PluginCall) {
         val arr = JSArray()
+        pedirBluetooth()
         try {
             val am = audio()
             if (Build.VERSION.SDK_INT >= 31) {
@@ -273,6 +288,7 @@ class ScreenSharePlugin : Plugin() {
         } catch (e: Throwable) {}
         val r = JSObject()
         r.put("lista", arr)
+        r.put("bluetoothLiberado", temBluetooth())
         call.resolve(r)
     }
 
@@ -306,6 +322,9 @@ class ScreenSharePlugin : Plugin() {
             val am = audio()
             if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice()
             else { am.stopBluetoothSco(); am.isBluetoothScoOn = false; am.isSpeakerphoneOn = false }
+            // escolherSaida() põe o Android em modo "chamada" e nada tirava: depois de sair da call a música/vídeos de outros apps ficavam
+            // no volume e no roteamento de ligação (baixinho, no fone de ouvido do telefone).
+            if (am.mode != AudioManager.MODE_NORMAL) am.mode = AudioManager.MODE_NORMAL
         } catch (e: Throwable) {}
     }
 

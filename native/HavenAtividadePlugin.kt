@@ -135,13 +135,16 @@ class HavenAtividadePlugin : Plugin() {
         iconesJogo[pacote]?.let { return it }
         val b64 = try {
             val d = context.packageManager.getApplicationIcon(pacote)
-            val w = if (d.intrinsicWidth > 0) d.intrinsicWidth else 192
-            val h = if (d.intrinsicHeight > 0) d.intrinsicHeight else 192
-            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val bmp = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888)
             val c = Canvas(bmp)
             d.setBounds(0, 0, c.width, c.height)
             d.draw(c)
-            bitmapB64(bmp, 96, false)
+            var r = ""
+            for (lado in intArrayOf(96, 72, 56, 40)) {          // ícone detalhado pode passar de 40 KB em 96 px: tenta menor até caber
+                r = bitmapB64(bmp, lado, false)
+                if (r.isNotEmpty()) break
+            }
+            r
         } catch (e: Throwable) { "" }
         if (b64.isNotEmpty()) iconesJogo[pacote] = b64
         return b64
@@ -183,7 +186,7 @@ class HavenAtividadePlugin : Plugin() {
             val st = c.playbackState ?: continue
             if (c.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE) == null) continue
             if (st.state in EM_REPRODUCAO) return montarMusica(c, true)
-            if (st.state == PlaybackState.STATE_PAUSED && pausada == null) pausada = c
+            if ((st.state == PlaybackState.STATE_PAUSED || st.state == PlaybackState.STATE_STOPPED) && pausada == null) pausada = c
         }
         if (pausada != null) return montarMusica(pausada, false)
         pausaChave = null

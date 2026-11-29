@@ -89,7 +89,7 @@ class HavenNotifyPlugin : Plugin() {
                 vibrationPattern = longArrayOf(0, 500, 300, 500, 300, 500)
                 setSound(
                     RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
-                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).setContentType(AudioAttributes.CONTENT_TYPE_SONIC).build()
+                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
                 )
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             })

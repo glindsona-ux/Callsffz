@@ -64,7 +64,10 @@ class ScreenSharePlugin : Plugin() {
             call.reject("faltam url/token"); return
         }
         val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        startActivityForResult(call, mpm.createScreenCaptureIntent(), "aoPermitirTela")
+        val pedido = if (Build.VERSION.SDK_INT >= 34)
+            mpm.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())   // Android 14+: só "tela inteira" (sem escolher um app)
+        else mpm.createScreenCaptureIntent()
+        startActivityForResult(call, pedido, "aoPermitirTela")
     }
 
     @ActivityCallback

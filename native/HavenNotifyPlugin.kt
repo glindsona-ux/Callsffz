@@ -5,6 +5,18 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import androidx.core.app.Person
+import androidx.core.graphics.drawable.IconCompat
+import java.net.HttpURLConnection
+import java.net.URL
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -41,6 +53,9 @@ class HavenNotifyPlugin : Plugin() {
     companion object {
         const val CANAL_MSG = "haven_msg"
         const val CANAL_MEN = "haven_men"
+        const val CANAL_DM = "haven_dm"
+        const val CANAL_CHAMADA = "haven_chamada"
+        const val GRUPO_DM = "haven_grupo_dm"
         const val GRUPO = "haven_grupo"
         const val EXTRA_S = "haven_s"
         const val EXTRA_C = "haven_c"
@@ -64,13 +79,128 @@ class HavenNotifyPlugin : Plugin() {
                 description = "Quando alguém te marca com @ ou responde uma mensagem sua"
                 enableVibration(true)
             })
+            nm.createNotificationChannel(NotificationChannel(CANAL_DM, "Mensagens diretas", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Mensagens privadas (DMs) e chamadas perdidas"
+                enableVibration(true)
+            })
+            nm.createNotificationChannel(NotificationChannel(CANAL_CHAMADA, "Chamadas", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Quando alguém te liga por voz ou vídeo"
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 500, 300, 500, 300, 500)
+                setSound(
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).setContentType(AudioAttributes.CONTENT_TYPE_SONIC).build()
+                )
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            })
         }
 
         fun permitido(ctx: Context): Boolean = NotificationManagerCompat.from(ctx).areNotificationsEnabled()
 
         fun idDoCanal(c: String): Int = 3000 + (c.hashCode() and 0x3fffffff) % 900000
 
-        fun mostrar(ctx: Context, titulo: String, texto: String, s: String, c: String, m: String, tp: String, nome: String) {
+        private val dmMsgs = HashMap<String, ArrayList<Triple<String, Long, String>>>()   // últimas mensagens de cada DM (estilo conversa)
+
+        fun idChamada(c: String): Int = 1000000 + (c.hashCode() and 0x3fffffff) % 800000
+
+        /** Baixa a foto da pessoa (com limite de tempo e tamanho) pra usar na notificação. Chamar SEMPRE fora da thread principal. */
+        private fun baixarAvatar(url: String): Bitmap? {
+            if (!url.startsWith("http")) return null
+            return try {
+                val cx = URL(url).openConnection() as HttpURLConnection
+                cx.connectTimeout = 2500; cx.readTimeout = 3000
+                val bytes = cx.inputStream.use { it.readBytes() }
+                if (bytes.isEmpty() || bytes.size > 4_000_000) return null
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+                var ss = 1
+                while (o.outWidth / ss > 384) ss *= 2
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = ss }) ?: return null
+                redondo(bmp)
+            } catch (e: Throwable) { null }
+        }
+
+        private fun redondo(src: Bitmap): Bitmap {
+            val t = minOf(src.width, src.height)
+            val out = Bitmap.createBitmap(t, t, Bitmap.Config.ARGB_8888)
+            val cv = Canvas(out)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            cv.drawCircle(t / 2f, t / 2f, t / 2f, p)
+            p.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+            cv.drawBitmap(src, (t - src.width) / 2f, (t - src.height) / 2f, p)
+            return out
+        }
+
+        private fun abrirApp(ctx: Context, code: Int, acao: String, s: String, c: String, m: String): PendingIntent {
+            val i = Intent(ctx, MainActivity::class.java).apply {
+                action = acao
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+                putExtra(EXTRA_S, s); putExtra(EXTRA_C, c); putExtra(EXTRA_M, m)
+            }
+            return PendingIntent.getActivity(ctx, code, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        }
+
+        private fun resumoDm(ctx: Context) {
+            try {
+                val resumo = NotificationCompat.Builder(ctx, CANAL_DM)
+                    .setSmallIcon(R.drawable.ic_stat_haven).setColor(0xFF5865F2.toInt())
+                    .setContentTitle("HAVEN").setContentText("Novas mensagens")
+                    .setGroup(GRUPO_DM).setGroupSummary(true).setAutoCancel(true)
+                    .setContentIntent(PendingIntent.getActivity(ctx, 2997, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                    .build()
+                NotificationManagerCompat.from(ctx).notify(2997, resumo)
+            } catch (e: SecurityException) {}
+        }
+
+        /** "Fulano está te ligando": toca, vibra, fica na tela até atender/recusar/acabar (45 s). */
+        private fun mostrarChamada(ctx: Context, titulo: String, texto: String, c: String, av: String) {
+            val id = idChamada(c)
+            val b = NotificationCompat.Builder(ctx, CANAL_CHAMADA)
+                .setSmallIcon(R.drawable.ic_stat_haven).setColor(0xFF23A559.toInt())
+                .setContentTitle(titulo).setContentText(texto)
+                .setContentIntent(abrirApp(ctx, id + 1, "haven.chamada.$c", "dm", c, "0"))
+                .addAction(0, "Atender", abrirApp(ctx, id + 2, "haven.atender.$c", "dm-call", c, "atender"))
+                .setCategory(Notification.CATEGORY_CALL)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true).setAutoCancel(false).setOnlyAlertOnce(false)
+                .setTimeoutAfter(45000)
+            baixarAvatar(av)?.let { b.setLargeIcon(it) }
+            val n = b.build()
+            n.flags = n.flags or Notification.FLAG_INSISTENT
+            try { NotificationManagerCompat.from(ctx).notify(id, n) } catch (e: SecurityException) {}
+        }
+
+        /** Mensagem de DM no estilo Discord: foto da pessoa, nome, balões empilhados da mesma conversa. */
+        private fun mostrarDm(ctx: Context, titulo: String, texto: String, c: String, m: String, nome: String, av: String) {
+            val foto = baixarAvatar(av)
+            val pb = Person.Builder().setName(if (nome.isNotEmpty()) nome else titulo)
+            if (foto != null) pb.setIcon(IconCompat.createWithBitmap(foto))
+            val pessoa = pb.build()
+            val lista = synchronized(dmMsgs) {
+                val l = dmMsgs.getOrPut(c) { ArrayList() }
+                l.add(Triple(texto, System.currentTimeMillis(), nome))
+                while (l.size > 8) l.removeAt(0)
+                ArrayList(l)
+            }
+            val st = NotificationCompat.MessagingStyle(Person.Builder().setName("Você").build())
+            lista.forEach { st.addMessage(it.first, it.second, pessoa) }
+            val id = idDoCanal(c)
+            val b = NotificationCompat.Builder(ctx, CANAL_DM)
+                .setSmallIcon(R.drawable.ic_stat_haven).setColor(0xFF5865F2.toInt())
+                .setContentTitle(titulo).setContentText(texto)
+                .setStyle(st)
+                .setContentIntent(abrirApp(ctx, id, "haven.abrir.$c.$m", "dm", c, m))
+                .setAutoCancel(true).setCategory(Notification.CATEGORY_MESSAGE)
+                .setGroup(GRUPO_DM).setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setWhen(System.currentTimeMillis()).setShowWhen(true)
+            if (foto != null) b.setLargeIcon(foto)
+            try { NotificationManagerCompat.from(ctx).notify(id, b.build()) } catch (e: SecurityException) {}
+            resumoDm(ctx)
+        }
+
+        fun mostrar(ctx: Context, titulo: String, texto: String, s: String, c: String, m: String, tp: String, nome: String, av: String = "") {
+            if (tp == "chamada_fim") { NotificationManagerCompat.from(ctx).cancel(idChamada(c)); return }
             if (!permitido(ctx)) return
             if (c.isNotEmpty() && m.isNotEmpty() && m != "0") {      // mesma mensagem por dois caminhos: mostra uma vez só
                 val k = "$c:$m"
@@ -80,6 +210,8 @@ class HavenNotifyPlugin : Plugin() {
                 if (!nova) return
             }
             criarCanais(ctx)
+            if (tp == "chamada") { mostrarChamada(ctx, titulo, texto, c, av); return }
+            if (tp == "dm" || tp == "perdida") { mostrarDm(ctx, titulo, texto, c, m, nome, av); return }
             val abrir = Intent(ctx, MainActivity::class.java).apply {
                 action = "haven.abrir." + c + "." + m
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
@@ -130,9 +262,11 @@ class HavenNotifyPlugin : Plugin() {
             val nm = NotificationManagerCompat.from(ctx)
             if (c.isEmpty()) {
                 synchronized(linhas) { linhas.clear() }
+                synchronized(dmMsgs) { dmMsgs.clear() }
                 nm.cancelAll()
             } else {
                 synchronized(linhas) { linhas.remove(c) }
+                synchronized(dmMsgs) { dmMsgs.remove(c) }
                 nm.cancel(idDoCanal(c))
             }
         }
@@ -176,7 +310,7 @@ class HavenNotifyPlugin : Plugin() {
     fun mostrar(call: PluginCall) {
         mostrar(
             context, call.getString("titulo") ?: "HAVEN", call.getString("texto") ?: "", call.getString("s") ?: "",
-            call.getString("c") ?: "", call.getString("m") ?: "0", call.getString("tp") ?: "msg", call.getString("nome") ?: ""
+            call.getString("c") ?: "", call.getString("m") ?: "0", call.getString("tp") ?: "msg", call.getString("nome") ?: "", call.getString("av") ?: ""
         )
         call.resolve()
     }

@@ -21,10 +21,10 @@ class HavenFcmService : FirebaseMessagingService() {
         val tp = d["tp"] ?: "msg"
         val c = d["c"] ?: ""
         if (c.isEmpty() && tp != "teste") return
-        if (HavenNotifyPlugin.emPrimeiroPlano && tp != "teste") return
+        if (HavenNotifyPlugin.emPrimeiroPlano && tp != "teste" && tp != "chamada_fim") return   // com o app na tela, quem avisa é o site (banner / tela de chamada)
         HavenNotifyPlugin.mostrar(
             applicationContext,
-            d["titulo"] ?: "HAVEN", d["t"] ?: "", d["s"] ?: "", c, d["m"] ?: "0", tp, d["nome"] ?: ""
+            d["titulo"] ?: "HAVEN", d["t"] ?: "", d["s"] ?: "", c, d["m"] ?: "0", tp, d["nome"] ?: "", d["av"] ?: ""
         )
     }
 }

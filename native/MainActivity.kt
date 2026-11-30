@@ -1,6 +1,10 @@
 package __PACOTE__
 
 import android.Manifest
+import android.app.ActivityManager
+import android.app.AlertDialog
+import android.app.ApplicationExitInfo
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -20,6 +24,7 @@ class MainActivity : BridgeActivity() {
         registerPlugin(HavenAtividadePlugin::class.java) // atividade: jogo aberto / música tocando (nativo)
         super.onCreate(savedInstanceState)
         protegerMotorDoWebView()
+        if (savedInstanceState == null) mostrarComoFechou()   // DIAGNÓSTICO TEMPORÁRIO: diz por que o Android fechou o app da última vez
         abrirLink(intent)
         abrirNotificacao(intent, frio = true)
         // Android 13+: sem essa permissão a notificação "Você está em call" não aparece
@@ -58,6 +63,49 @@ class MainActivity : BridgeActivity() {
                     return true
                 }
             })
+        } catch (e: Throwable) {}
+    }
+
+    /**
+     * DIAGNÓSTICO TEMPORÁRIO (tirar depois de achar o problema). Android 11+ guarda o motivo real da morte do app.
+     * Se o app fechou sozinho nos últimos 30 min (não foi você que fechou), mostra uma caixa com o motivo.
+     */
+    private fun mostrarComoFechou() {
+        if (Build.VERSION.SDK_INT < 30) return
+        try {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val lista = am.getHistoricalProcessExitReasons(packageName, 0, 3)
+            val agora = System.currentTimeMillis()
+            val sb = StringBuilder()
+            for (e in lista) {
+                if (agora - e.timestamp > 30 * 60 * 1000L) continue
+                if (e.reason == ApplicationExitInfo.REASON_USER_REQUESTED || e.reason == ApplicationExitInfo.REASON_EXIT_SELF) continue
+                val motivo = when (e.reason) {
+                    ApplicationExitInfo.REASON_CRASH -> "CRASH (erro no app)"
+                    ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH NATIVO"
+                    ApplicationExitInfo.REASON_ANR -> "ANR (app travou)"
+                    ApplicationExitInfo.REASON_LOW_MEMORY -> "POUCA MEMÓRIA"
+                    ApplicationExitInfo.REASON_SIGNALED -> "MORTO PELO SISTEMA (sinal)"
+                    ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "USO EXCESSIVO DE RECURSOS"
+                    ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "DEPENDÊNCIA MORREU"
+                    ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "MUDANÇA DE PERMISSÃO"
+                    ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "FALHA AO INICIAR"
+                    ApplicationExitInfo.REASON_OTHER -> "OUTRO"
+                    else -> "DESCONHECIDO (${e.reason})"
+                }
+                val seg = (agora - e.timestamp) / 1000
+                sb.append("• ").append(motivo).append(" — há ").append(seg).append("s\n")
+                sb.append("  importância: ").append(e.importance).append("\n")
+                val d = e.description
+                if (!d.isNullOrEmpty()) sb.append("  ").append(d).append("\n")
+                sb.append("\n")
+            }
+            if (sb.isEmpty()) return
+            AlertDialog.Builder(this)
+                .setTitle("Por que o app fechou")
+                .setMessage(sb.toString().trim())
+                .setPositiveButton("OK", null)
+                .show()
         } catch (e: Throwable) {}
     }
 

@@ -6,9 +6,12 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.getcapacitor.BridgeActivity
+import com.getcapacitor.WebViewListener
 
 class MainActivity : BridgeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -16,6 +19,7 @@ class MainActivity : BridgeActivity() {
         registerPlugin(HavenNotifyPlugin::class.java)   // notificações do Haven (nativo)
         registerPlugin(HavenAtividadePlugin::class.java) // atividade: jogo aberto / música tocando (nativo)
         super.onCreate(savedInstanceState)
+        protegerMotorDoWebView()
         abrirLink(intent)
         abrirNotificacao(intent, frio = true)
         // Android 13+: sem essa permissão a notificação "Você está em call" não aparece
@@ -35,6 +39,27 @@ class MainActivity : BridgeActivity() {
     override fun onStart() { super.onStart(); HavenNotifyPlugin.emPrimeiroPlano = true }
     override fun onPause() { super.onPause(); manterWebView() }
     override fun onStop() { super.onStop(); HavenNotifyPlugin.emPrimeiroPlano = false; manterWebView() }
+
+    /**
+     * A call roda DENTRO do WebView. O "motor" dele (renderer) é um processo à parte e, por padrão, perde a
+     * prioridade quando o app sai da tela: o Android mata esse motor e o app inteiro fecha/reinicia (a call cai).
+     * 1) prioridade ALTA mesmo sem estar visível; 2) se o motor morrer mesmo assim, o app NÃO fecha: recria a tela.
+     */
+    private fun protegerMotorDoWebView() {
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                bridge?.webView?.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            }
+        } catch (e: Throwable) {}
+        try {
+            bridge?.addWebViewListener(object : WebViewListener() {
+                override fun onRenderProcessGone(webView: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    runOnUiThread { try { recreate() } catch (e: Throwable) {} }
+                    return true
+                }
+            })
+        } catch (e: Throwable) {}
+    }
 
     private fun manterWebView() {
         try { bridge?.webView?.let { it.onResume(); it.resumeTimers() } } catch (e: Throwable) {}

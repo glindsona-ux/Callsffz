@@ -24,7 +24,8 @@ class MainActivity : BridgeActivity() {
         registerPlugin(HavenAtividadePlugin::class.java) // atividade: jogo aberto / música tocando (nativo)
         super.onCreate(savedInstanceState)
         protegerMotorDoWebView()
-        if (savedInstanceState == null) mostrarComoFechou()   // DIAGNÓSTICO TEMPORÁRIO: diz por que o Android fechou o app da última vez
+        if (savedInstanceState == null) mostrarComoFechou()   // DIAGNÓSTICO TEMPORÁRIO: diz por que o app fechou da última vez
+        marcar("onCreate (" + (if (savedInstanceState == null) "do zero" else "recriada") + ")")
         abrirLink(intent)
         abrirNotificacao(intent, frio = true)
         // Android 13+: sem essa permissão a notificação "Você está em call" não aparece
@@ -41,9 +42,9 @@ class MainActivity : BridgeActivity() {
     }
 
     /** Em segundo plano o WebView (a call) não pode ser pausado. */
-    override fun onStart() { super.onStart(); HavenNotifyPlugin.emPrimeiroPlano = true }
+    override fun onStart() { super.onStart(); HavenNotifyPlugin.emPrimeiroPlano = true; marcar("onStart (voltou pra tela)") }
     override fun onPause() { super.onPause(); manterWebView() }
-    override fun onStop() { super.onStop(); HavenNotifyPlugin.emPrimeiroPlano = false; manterWebView() }
+    override fun onStop() { super.onStop(); HavenNotifyPlugin.emPrimeiroPlano = false; manterWebView(); marcar("onStop (saiu da tela)") }
 
     /**
      * A call roda DENTRO do WebView. O "motor" dele (renderer) é um processo à parte e, por padrão, perde a
@@ -67,39 +68,55 @@ class MainActivity : BridgeActivity() {
     }
 
     /**
-     * DIAGNÓSTICO TEMPORÁRIO (tirar depois de achar o problema). Android 11+ guarda o motivo real da morte do app.
-     * Se o app fechou sozinho nos últimos 30 min (não foi você que fechou), mostra uma caixa com o motivo.
+     * DIAGNÓSTICO TEMPORÁRIO (tirar depois de achar o problema).
+     * Mostra (1) por que o Android encerrou o processo da última vez (sem filtro) e (2) os últimos eventos da tela
+     * (saiu da tela, quem chamou finish(), onDestroy...), pra descobrir quem derrubou o app.
      */
-    private fun mostrarComoFechou() {
-        if (Build.VERSION.SDK_INT < 30) return
+    private fun marcar(txt: String) {
         try {
-            val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-            val lista = am.getHistoricalProcessExitReasons(packageName, 0, 3)
-            val agora = System.currentTimeMillis()
+            val sp = getSharedPreferences("haven_diag", Context.MODE_PRIVATE)
+            val hora = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
+            val l = (sp.getString("ev", "") ?: "").split("\n").filter { it.isNotEmpty() }.takeLast(14).toMutableList()
+            l.add("$hora $txt")
+            sp.edit().putString("ev", l.joinToString("\n")).commit()
+        } catch (e: Throwable) {}
+    }
+
+    private fun mostrarComoFechou() {
+        try {
             val sb = StringBuilder()
-            for (e in lista) {
-                if (agora - e.timestamp > 30 * 60 * 1000L) continue
-                if (e.reason == ApplicationExitInfo.REASON_USER_REQUESTED || e.reason == ApplicationExitInfo.REASON_EXIT_SELF) continue
-                val motivo = when (e.reason) {
-                    ApplicationExitInfo.REASON_CRASH -> "CRASH (erro no app)"
-                    ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH NATIVO"
-                    ApplicationExitInfo.REASON_ANR -> "ANR (app travou)"
-                    ApplicationExitInfo.REASON_LOW_MEMORY -> "POUCA MEMÓRIA"
-                    ApplicationExitInfo.REASON_SIGNALED -> "MORTO PELO SISTEMA (sinal)"
-                    ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "USO EXCESSIVO DE RECURSOS"
-                    ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "DEPENDÊNCIA MORREU"
-                    ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "MUDANÇA DE PERMISSÃO"
-                    ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "FALHA AO INICIAR"
-                    ApplicationExitInfo.REASON_OTHER -> "OUTRO"
-                    else -> "DESCONHECIDO (${e.reason})"
+            if (Build.VERSION.SDK_INT >= 30) {
+                val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                val agora = System.currentTimeMillis()
+                for (e in am.getHistoricalProcessExitReasons(packageName, 0, 4)) {
+                    val d = e.description ?: ""
+                    if (agora - e.timestamp > 15 * 60 * 1000L) continue
+                    if (d.contains("installPackage") || d.contains("isolated not needed")) continue
+                    val motivo = when (e.reason) {
+                        ApplicationExitInfo.REASON_CRASH -> "CRASH (erro no app)"
+                        ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH NATIVO"
+                        ApplicationExitInfo.REASON_ANR -> "ANR (app travou)"
+                        ApplicationExitInfo.REASON_LOW_MEMORY -> "POUCA MEMÓRIA"
+                        ApplicationExitInfo.REASON_SIGNALED -> "MORTO PELO SISTEMA (sinal)"
+                        ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "USO EXCESSIVO DE RECURSOS"
+                        ApplicationExitInfo.REASON_USER_REQUESTED -> "PEDIDO DO USUÁRIO / TAREFA REMOVIDA"
+                        ApplicationExitInfo.REASON_EXIT_SELF -> "O PRÓPRIO APP SE ENCERROU"
+                        ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "DEPENDÊNCIA MORREU"
+                        ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "MUDANÇA DE PERMISSÃO"
+                        ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "FALHA AO INICIAR"
+                        ApplicationExitInfo.REASON_OTHER -> "OUTRO"
+                        else -> "DESCONHECIDO (${e.reason})"
+                    }
+                    sb.append("• ").append(motivo).append(" — há ").append((agora - e.timestamp) / 1000).append("s (importância ").append(e.importance).append(")\n")
+                    if (d.isNotEmpty()) sb.append("  ").append(d).append("\n")
                 }
-                val seg = (agora - e.timestamp) / 1000
-                sb.append("• ").append(motivo).append(" — há ").append(seg).append("s\n")
-                sb.append("  importância: ").append(e.importance).append("\n")
-                val d = e.description
-                if (!d.isNullOrEmpty()) sb.append("  ").append(d).append("\n")
-                sb.append("\n")
             }
+            val ev = getSharedPreferences("haven_diag", Context.MODE_PRIVATE).getString("ev", "") ?: ""
+            if (ev.isNotEmpty()) {
+                if (sb.isNotEmpty()) sb.append("\n")
+                sb.append("Últimos eventos:\n").append(ev)
+            }
+            getSharedPreferences("haven_diag", Context.MODE_PRIVATE).edit().remove("ev").commit()
             if (sb.isEmpty()) return
             AlertDialog.Builder(this)
                 .setTitle("Por que o app fechou")
@@ -109,11 +126,22 @@ class MainActivity : BridgeActivity() {
         } catch (e: Throwable) {}
     }
 
+    override fun finish() {
+        marcar("finish() chamado por: " + Throwable().stackTrace.drop(1).take(6).joinToString(" < ") { it.className.substringAfterLast('.') + "." + it.methodName })
+        super.finish()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        marcar("memória apertada, nível $level")
+    }
+
     private fun manterWebView() {
         try { bridge?.webView?.let { it.onResume(); it.resumeTimers() } } catch (e: Throwable) {}
     }
 
     override fun onDestroy() {
+        marcar("onDestroy finishing=$isFinishing config=$isChangingConfigurations")
         if (isFinishing) {   // fechou o app de vez: encerra o serviço da call (o push continua funcionando)
             try { stopService(Intent(this, CallService::class.java)) } catch (e: Throwable) {}
             try { stopService(Intent(this, NotifService::class.java)) } catch (e: Throwable) {}

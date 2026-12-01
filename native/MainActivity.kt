@@ -60,6 +60,7 @@ class MainActivity : BridgeActivity() {
         try {
             bridge?.addWebViewListener(object : WebViewListener() {
                 override fun onRenderProcessGone(webView: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    marcar("motor do WebView morreu (crash=" + (if (Build.VERSION.SDK_INT >= 26) detail.didCrash() else "?") + ") -> recriando a tela")
                     runOnUiThread { try { recreate() } catch (e: Throwable) {} }
                     return true
                 }

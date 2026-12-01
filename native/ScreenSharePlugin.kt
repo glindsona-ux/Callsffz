@@ -152,18 +152,59 @@ class ScreenSharePlugin : Plugin() {
         }
     }
 
-    /** Pede (uma vez) pro Android não "economizar" este app em segundo plano. */
+    /**
+     * Bateria em segundo plano. Responde { liberado } (true = o Android já não economiza este app).
+     *  - pedir=true: abre o aviso padrão "permitir que o app ignore a otimização de bateria".
+     *  - avancado=true: abre a tela do FABRICANTE (Vivo/Xiaomi/Oppo/Huawei/Samsung...) onde fica o "alto consumo em segundo plano",
+     *    que é o que realmente mata a call com a tela bloqueada nesses aparelhos. Se nenhuma existir, abre os detalhes do app.
+     */
     @PluginMethod
     fun bateria(call: PluginCall) {
+        var liberado = true
         try {
             val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-            if (!pm.isIgnoringBatteryOptimizations(context.packageName)) {
+            liberado = Build.VERSION.SDK_INT < 23 || pm.isIgnoringBatteryOptimizations(context.packageName)
+            if (!liberado && (call.getBoolean("pedir", true) ?: true)) {
                 val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + context.packageName))
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 context.startActivity(i)
             }
         } catch (e: Throwable) {}
-        call.resolve()
+        if (call.getBoolean("avancado", false) == true) abrirBateriaDoFabricante()
+        val r = JSObject()
+        r.put("liberado", liberado)
+        call.resolve(r)
+    }
+
+    private fun abrirBateriaDoFabricante() {
+        val alvos = listOf(
+            // Vivo / iQOO (Funtouch / OriginOS)
+            "com.vivo.abe" to "com.vivo.applicationbehaviorengine.ui.ExcessivePowerManagerActivity",
+            "com.iqoo.secure" to "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager",
+            "com.vivo.permissionmanager" to "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+            // Xiaomi / Redmi / Poco
+            "com.miui.powerkeeper" to "com.miui.powerkeeper.ui.HiddenAppsConfigActivity",
+            // Oppo / Realme / OnePlus
+            "com.coloros.safecenter" to "com.coloros.safecenter.startupapp.StartupAppListActivity",
+            "com.oplus.battery" to "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity",
+            // Huawei / Honor
+            "com.huawei.systemmanager" to "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+            // Samsung
+            "com.samsung.android.lool" to "com.samsung.android.sm.battery.ui.BatteryActivity",
+        )
+        for ((pkg, cls) in alvos) {
+            try {
+                val i = Intent().setClassName(pkg, cls)
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(i)
+                return
+            } catch (e: Throwable) {}
+        }
+        try {   // nenhuma tela do fabricante existe: abre "Informações do app" (Bateria fica lá dentro)
+            val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.packageName))
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(i)
+        } catch (e: Throwable) {}
     }
 
     /** Tamanho REAL da tela agora (já considera em pé/deitada). Os outros usam isso pra enquadrar a transmissão. */

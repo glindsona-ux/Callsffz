@@ -45,6 +45,7 @@ class MainActivity : BridgeActivity() {
     override fun onStart() {
         super.onStart(); HavenNotifyPlugin.emPrimeiroPlano = true; marcar("onStart (voltou pra tela)")
         try { runOnUiThread { bridge?.webView?.evaluateJavascript("window._ffzNativo=0", null) } } catch (e: Throwable) {}   // voltou: o site pode reassumir a call
+        mostrarDiagDoServico()
     }
     override fun onPause() { super.onPause(); manterWebView() }
     override fun onUserLeaveHint() { super.onUserLeaveHint(); passarCallParaServico() }   // apertou Início/recentes: o mais cedo possível
@@ -100,6 +101,18 @@ class MainActivity : BridgeActivity() {
             val l = (sp.getString("ev", "") ?: "").split("\n").filter { it.isNotEmpty() }.takeLast(14).toMutableList()
             l.add("$hora $txt")
             sp.edit().putString("ev", l.joinToString("\n")).commit()
+        } catch (e: Throwable) {}
+    }
+
+    /** DIAGNÓSTICO TEMPORÁRIO: o que o serviço nativo da call fez enquanto o app estava minimizado. */
+    private fun mostrarDiagDoServico() {
+        try {
+            val f = java.io.File(filesDir, "call_diag.txt")
+            if (!f.exists()) return
+            val txt = f.readLines().takeLast(14).joinToString("\n")
+            f.delete()
+            if (txt.isBlank()) return
+            AlertDialog.Builder(this).setTitle("Serviço da call (diagnóstico)").setMessage(txt).setPositiveButton("OK", null).show()
         } catch (e: Throwable) {}
     }
 

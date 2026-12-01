@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
@@ -20,6 +21,7 @@ import io.livekit.android.room.Room
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -39,6 +41,7 @@ class CallService : Service() {
     companion object {
         const val ASSUMIR = "haven.call.ASSUMIR"
         const val SAIR = "haven.call.SAIR"
+        const val MUDO = "haven.call.MUDO"
         private const val CANAL = "ffz_call"
         private const val ID = 1201
     }
@@ -49,12 +52,22 @@ class CallService : Service() {
     private var conectando = false
     private var encerrando = false
     private var primeiroPlano = false
+    private var micLigado = false
     private val escopo = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /** DIAGNÓSTICO TEMPORÁRIO: o app principal mostra estas linhas ao voltar pra tela (arquivo, porque é outro processo). */
+    private fun diag(txt: String) {
+        try {
+            val hora = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
+            java.io.File(filesDir, "call_diag.txt").appendText("$hora $txt\n")
+        } catch (e: Throwable) {}
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == SAIR) { encerrar(); return START_NOT_STICKY }
+        if (intent?.action == MUDO) { alternarMic(); return START_NOT_STICKY }
         if (!primeiroPlano) {   // só na 1ª vez (chamar de novo com o app em segundo plano pode ser barrado pelo Android 14)
             try {
                 if (Build.VERSION.SDK_INT >= 29) startForeground(ID, notificacao(false), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
@@ -81,12 +94,14 @@ class CallService : Service() {
         val pi = if (abrir != null) PendingIntent.getActivity(this, 0, abrir, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) else null
         val b = NotificationCompat.Builder(this, CANAL)
             .setContentTitle("HAVEN")
-            .setContentText(if (nativo) "Você está em call (segundo plano). Toque para voltar." else "Você está em call. Toque para voltar.")
+            .setContentText(if (nativo) (if (micLigado) "Em call (segundo plano) · microfone ligado" else "Em call (segundo plano) · microfone mudo") else "Você está em call. Toque para voltar.")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(pi)
             .setOngoing(true)
         if (nativo) {
             val sair = PendingIntent.getService(this, 1, Intent(this, CallService::class.java).setAction(SAIR), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val mudo = PendingIntent.getService(this, 2, Intent(this, CallService::class.java).setAction(MUDO), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            b.addAction(android.R.drawable.ic_btn_speak_now, if (micLigado) "Mutar" else "Desmutar", mudo)
             b.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Sair da call", sair)
         }
         return b.build()
@@ -109,10 +124,20 @@ class CallService : Service() {
                 escopo.launch {   // se a conexão acabar (expulsa porque o site voltou, ou caiu de vez), volta a ser só guardião
                     nova.events.collect { ev -> if (ev is RoomEvent.Disconnected && sala === nova) aoDesconectar() }
                 }
+                diag("assumir: recebi token, mic pedido=$mic")
                 withTimeout(20000) { nova.connect(url, token) }
-                if (mic) withTimeout(10000) { nova.localParticipant.setMicrophoneEnabled(true) }
+                diag("conectou na sala (outros na sala: " + nova.remoteParticipants.size + ")")
+                micLigado = false
+                if (mic) {
+                    delay(1200)   // dá tempo do site soltar o microfone (ele é expulso quando entramos) antes de pegarmos
+                    withTimeout(10000) { nova.localParticipant.setMicrophoneEnabled(true) }
+                    micLigado = true
+                    diag("microfone ligado")
+                } else diag("microfone ficou MUDO (você estava mutado ao minimizar)")
+                try { val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager; diag("áudio: modo=" + am.mode + " alto-falante=" + am.isSpeakerphoneOn) } catch (e: Throwable) {}
                 atualizarNotificacao(true)
             } catch (e: Throwable) {
+                diag("FALHA ao assumir: " + e.javaClass.simpleName + " " + (e.message ?: ""))
                 try { sala = null; withContext(Dispatchers.Default) { minha?.disconnect() } } catch (e2: Throwable) {}
                 atualizarNotificacao(false)
             } finally {
@@ -121,7 +146,22 @@ class CallService : Service() {
         }
     }
 
+    /** Botão "Mutar/Desmutar" da notificação. */
+    private fun alternarMic() {
+        val r = sala ?: return
+        escopo.launch {
+            try {
+                val novo = !micLigado
+                withTimeout(10000) { r.localParticipant.setMicrophoneEnabled(novo) }
+                micLigado = novo
+                diag(if (novo) "microfone ligado (botão)" else "microfone mutado (botão)")
+            } catch (e: Throwable) { diag("falha ao mutar/desmutar: " + e.javaClass.simpleName) }
+            atualizarNotificacao(true)
+        }
+    }
+
     private fun aoDesconectar() {
+        diag("desconectado da sala (voltou pro app, ou caiu)")
         if (encerrando) return
         sala = null
         atualizarNotificacao(false)

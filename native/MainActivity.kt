@@ -42,9 +42,29 @@ class MainActivity : BridgeActivity() {
     }
 
     /** Em segundo plano o WebView (a call) não pode ser pausado. */
-    override fun onStart() { super.onStart(); HavenNotifyPlugin.emPrimeiroPlano = true; marcar("onStart (voltou pra tela)") }
+    override fun onStart() {
+        super.onStart(); HavenNotifyPlugin.emPrimeiroPlano = true; marcar("onStart (voltou pra tela)")
+        try { runOnUiThread { bridge?.webView?.evaluateJavascript("window._ffzNativo=0", null) } } catch (e: Throwable) {}   // voltou: o site pode reassumir a call
+    }
     override fun onPause() { super.onPause(); manterWebView() }
-    override fun onStop() { super.onStop(); HavenNotifyPlugin.emPrimeiroPlano = false; manterWebView(); marcar("onStop (saiu da tela)") }
+    override fun onUserLeaveHint() { super.onUserLeaveHint(); passarCallParaServico() }   // apertou Início/recentes: o mais cedo possível
+    override fun onStop() { super.onStop(); HavenNotifyPlugin.emPrimeiroPlano = false; manterWebView(); marcar("onStop (saiu da tela)"); passarCallParaServico() }
+
+    /**
+     * Estando numa call, entrega a call ao serviço nativo (processo separado) pra ela sobreviver ao app ser minimizado/removido.
+     * O serviço entra na sala com a mesma identidade, o que expulsa a conexão do site; por isso avisamos o site antes (flag),
+     * pra ele não tentar reconectar e brigar pela conexão.
+     */
+    private fun passarCallParaServico() {
+        try {
+            if (!VozReserva.pronta()) return
+            runOnUiThread { try { bridge?.webView?.evaluateJavascript("window._ffzNativo=1", null) } catch (e: Throwable) {} }
+            val i = Intent(this, CallService::class.java).setAction(CallService.ASSUMIR)
+                .putExtra("url", VozReserva.url).putExtra("token", VozReserva.token).putExtra("mic", VozReserva.mic)
+            try { startService(i) } catch (e: Throwable) { ContextCompat.startForegroundService(this, i) }
+            marcar("call passada pro serviço (mic=" + VozReserva.mic + ")")
+        } catch (e: Throwable) { marcar("falha ao passar call pro serviço: " + e.javaClass.simpleName) }
+    }
 
     /**
      * A call roda DENTRO do WebView. O "motor" dele (renderer) é um processo à parte e, por padrão, perde a
@@ -144,7 +164,7 @@ class MainActivity : BridgeActivity() {
     override fun onDestroy() {
         marcar("onDestroy finishing=$isFinishing config=$isChangingConfigurations")
         if (isFinishing) {   // fechou o app de vez: encerra o serviço da call (o push continua funcionando)
-            try { stopService(Intent(this, CallService::class.java)) } catch (e: Throwable) {}
+            // CallService NÃO é encerrado aqui: se ele estiver segurando a call, ela continua (notificação "Sair da call")
             try { stopService(Intent(this, NotifService::class.java)) } catch (e: Throwable) {}
         }
         super.onDestroy()

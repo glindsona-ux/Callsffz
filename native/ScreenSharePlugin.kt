@@ -141,15 +141,26 @@ class ScreenSharePlugin : Plugin() {
     fun servico(call: PluginCall) {
         val ligar = call.getBoolean("ligar", true) ?: true
         if (ligar) {
+            VozReserva.ativa = true
             pedirBluetooth()   // Android 12+: sem essa permissão o Bluetooth nem aparece na lista de saídas e não dá pra rotear o som pra ele
             val r = JSObject()
             r.put("ativo", ligarServicoDeVoz())
             call.resolve(r)
         } else {
+            VozReserva.limpar()
             try { context.stopService(Intent(context, CallService::class.java)) } catch (e: Throwable) {}
             soltarSaida()   // saiu da call: devolve o roteamento de áudio pro padrão do Android
             call.resolve()
         }
+    }
+
+    /** O site deixa aqui a chave de entrada da call (e se o mic está ligado) pro serviço nativo assumir a call ao minimizar. */
+    @PluginMethod
+    fun reservar(call: PluginCall) {
+        VozReserva.url = call.getString("url") ?: ""
+        VozReserva.token = call.getString("token") ?: ""
+        VozReserva.mic = call.getBoolean("mic", false) ?: false
+        call.resolve()
     }
 
     /**

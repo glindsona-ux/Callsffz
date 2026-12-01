@@ -1,5 +1,6 @@
 package __PACOTE__
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -12,42 +13,129 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import io.livekit.android.LiveKit
+import io.livekit.android.events.RoomEvent
+import io.livekit.android.room.Room
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 
 /**
- * Mantém a call viva quando o app vai pro segundo plano (abrir o Zap, entrar no jogo...).
- * Serviço em primeiro plano (microfone) + trava de CPU + trava de Wi-Fi: sem isso o Android congela o app
- * e a conexão cai ("signalReconnecting"). Liga ao entrar na call e desliga ao sair.
+ * Segura a call quando o app vai pro segundo plano (igual ao Discord).
+ * Roda num PROCESSO SEPARADO (":call"): se o Android/Vivo remover a tela do app e matar o processo principal, este continua.
+ *
+ * Dois papéis:
+ *  1) "guardião": serviço em primeiro plano (microfone) + trava de CPU/Wi-Fi, ligado ao entrar na call.
+ *  2) "assumir": ao minimizar, o app manda url+token e este serviço ENTRA NA CALL como você (mesma identidade), liga o microfone e
+ *     toca o áudio dos outros. O servidor expulsa a conexão antiga do site (identidade duplicada), então não há eco/duplicidade.
+ *     Ao voltar pro app, o site entra de novo e expulsa esta conexão: o serviço volta a ser só guardião.
+ * Só áudio: vídeo, tela compartilhada, volume por pessoa e "desativar áudio" não existem enquanto minimizado.
  */
 class CallService : Service() {
+    companion object {
+        const val ASSUMIR = "haven.call.ASSUMIR"
+        const val SAIR = "haven.call.SAIR"
+        private const val CANAL = "ffz_call"
+        private const val ID = 1201
+    }
+
     private var cpu: PowerManager.WakeLock? = null
     private var wifi: WifiManager.WifiLock? = null
+    private var sala: Room? = null
+    private var conectando = false
+    private var encerrando = false
+    private var primeiroPlano = false
+    private val escopo = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val canal = "ffz_call"
+        if (intent?.action == SAIR) { encerrar(); return START_NOT_STICKY }
+        if (!primeiroPlano) {   // só na 1ª vez (chamar de novo com o app em segundo plano pode ser barrado pelo Android 14)
+            try {
+                if (Build.VERSION.SDK_INT >= 29) startForeground(ID, notificacao(false), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                else startForeground(ID, notificacao(false))
+                primeiroPlano = true
+            } catch (e: Throwable) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            travar()
+        }
+        if (intent?.action == ASSUMIR) {
+            assumir(intent.getStringExtra("url") ?: "", intent.getStringExtra("token") ?: "", intent.getBooleanExtra("mic", false))
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun notificacao(nativo: Boolean): Notification {
         if (Build.VERSION.SDK_INT >= 26) {
             val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(NotificationChannel(canal, "Call em andamento", NotificationManager.IMPORTANCE_LOW))
+            nm.createNotificationChannel(NotificationChannel(CANAL, "Call em andamento", NotificationManager.IMPORTANCE_LOW))
         }
         val abrir = packageManager.getLaunchIntentForPackage(packageName)
         val pi = if (abrir != null) PendingIntent.getActivity(this, 0, abrir, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) else null
-        val n = NotificationCompat.Builder(this, canal)
+        val b = NotificationCompat.Builder(this, CANAL)
             .setContentTitle("HAVEN")
-            .setContentText("Você está em call. Toque para voltar.")
+            .setContentText(if (nativo) "Você está em call (segundo plano). Toque para voltar." else "Você está em call. Toque para voltar.")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(pi)
             .setOngoing(true)
-            .build()
-        try {
-            if (Build.VERSION.SDK_INT >= 29) startForeground(1201, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-            else startForeground(1201, n)
-        } catch (e: Throwable) {
-            stopSelf()
-            return START_NOT_STICKY
+        if (nativo) {
+            val sair = PendingIntent.getService(this, 1, Intent(this, CallService::class.java).setAction(SAIR), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            b.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Sair da call", sair)
         }
-        travar()
-        return START_NOT_STICKY
+        return b.build()
+    }
+
+    private fun atualizarNotificacao(nativo: Boolean) {
+        try { getSystemService(NotificationManager::class.java).notify(ID, notificacao(nativo)) } catch (e: Throwable) {}
+    }
+
+    /** Entra na call como você e segura o áudio. Se já estiver conectado/conectando, não faz nada. */
+    private fun assumir(url: String, token: String, mic: Boolean) {
+        if (url.isEmpty() || token.isEmpty() || sala != null || conectando || encerrando) return
+        conectando = true
+        escopo.launch {
+            var minha: Room? = null
+            try {
+                val nova: Room = withContext(Dispatchers.Default) { LiveKit.create(applicationContext) }   // pesado (WebRTC): fora da thread principal
+                minha = nova
+                sala = nova
+                escopo.launch {   // se a conexão acabar (expulsa porque o site voltou, ou caiu de vez), volta a ser só guardião
+                    nova.events.collect { ev -> if (ev is RoomEvent.Disconnected && sala === nova) aoDesconectar() }
+                }
+                withTimeout(20000) { nova.connect(url, token) }
+                if (mic) withTimeout(10000) { nova.localParticipant.setMicrophoneEnabled(true) }
+                atualizarNotificacao(true)
+            } catch (e: Throwable) {
+                try { sala = null; withContext(Dispatchers.Default) { minha?.disconnect() } } catch (e2: Throwable) {}
+                atualizarNotificacao(false)
+            } finally {
+                conectando = false
+            }
+        }
+    }
+
+    private fun aoDesconectar() {
+        if (encerrando) return
+        sala = null
+        atualizarNotificacao(false)
+    }
+
+    /** "Sair da call" da notificação: desconecta, tira a notificação e encerra o serviço. */
+    private fun encerrar() {
+        encerrando = true
+        val r = sala
+        sala = null
+        escopo.launch {
+            try { withContext(Dispatchers.Default) { r?.disconnect() } } catch (e: Throwable) {}
+            try { stopForeground(true) } catch (e: Throwable) {}
+            stopSelf()
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -79,12 +167,15 @@ class CallService : Service() {
         wifi = null
     }
 
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        stopSelf()   // arrastou o app da lista de recentes: encerra o serviço
-        super.onTaskRemoved(rootIntent)
-    }
+    // Arrastar o app da lista de recentes NÃO encerra mais o serviço: se ele estiver segurando a call, a call continua
+    // (a notificação tem "Sair da call"). Quem encerra: sair da call no site, ou o botão da notificação.
+    override fun onTaskRemoved(rootIntent: Intent?) { super.onTaskRemoved(rootIntent) }
 
     override fun onDestroy() {
+        encerrando = true
+        val r = sala
+        sala = null
+        if (r != null) CoroutineScope(Dispatchers.Default).launch { try { r.disconnect() } catch (e: Throwable) {} }
         soltar()
         super.onDestroy()
     }

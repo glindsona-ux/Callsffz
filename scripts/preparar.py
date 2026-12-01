@@ -132,7 +132,7 @@ try:
         if linha not in x:
             x = x.replace("<application", linha + "\n    <application", 1)
     if "CallService" not in x:
-        servicos = (f'    <service android:name=".CallService" android:exported="false" android:foregroundServiceType="microphone" />\n'
+        servicos = (f'    <service android:name=".CallService" android:exported="false" android:process=":call" android:foregroundServiceType="microphone" />\n'
                     '    <service android:name="io.livekit.android.room.track.screencapture.ScreenCaptureService" '
                     'android:exported="false" android:foregroundServiceType="mediaProjection" />\n    ')
         x = x.replace("</application>", servicos + "</application>", 1)

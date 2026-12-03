@@ -1,9 +1,7 @@
 package __PACOTE__
 
 import android.Manifest
-import android.app.ActivityManager
 import android.app.AlertDialog
-import android.app.ApplicationExitInfo
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -24,7 +22,6 @@ class MainActivity : BridgeActivity() {
         registerPlugin(HavenAtividadePlugin::class.java) // atividade: jogo aberto / música tocando (nativo)
         super.onCreate(savedInstanceState)
         protegerMotorDoWebView()
-        if (savedInstanceState == null) mostrarComoFechou()   // DIAGNÓSTICO TEMPORÁRIO: diz por que o app fechou da última vez
         marcar("onCreate (" + (if (savedInstanceState == null) "do zero" else "recriada") + ")")
         abrirLink(intent)
         abrirNotificacao(intent, frio = true)
@@ -90,9 +87,8 @@ class MainActivity : BridgeActivity() {
     }
 
     /**
-     * DIAGNÓSTICO TEMPORÁRIO (tirar depois de achar o problema).
-     * Mostra (1) por que o Android encerrou o processo da última vez (sem filtro) e (2) os últimos eventos da tela
-     * (saiu da tela, quem chamou finish(), onDestroy...), pra descobrir quem derrubou o app.
+     * Log silencioso dos eventos da tela (saiu da tela, quem chamou finish(), onDestroy...), guardado em SharedPreferences.
+     * Não aparece mais nenhum diálogo pro usuário.
      */
     private fun marcar(txt: String) {
         try {
@@ -113,50 +109,6 @@ class MainActivity : BridgeActivity() {
             f.delete()
             if (txt.isBlank()) return
             AlertDialog.Builder(this).setTitle("Serviço da call (diagnóstico)").setMessage(txt).setPositiveButton("OK", null).show()
-        } catch (e: Throwable) {}
-    }
-
-    private fun mostrarComoFechou() {
-        try {
-            val sb = StringBuilder()
-            if (Build.VERSION.SDK_INT >= 30) {
-                val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-                val agora = System.currentTimeMillis()
-                for (e in am.getHistoricalProcessExitReasons(packageName, 0, 4)) {
-                    val d = e.description ?: ""
-                    if (agora - e.timestamp > 15 * 60 * 1000L) continue
-                    if (d.contains("installPackage") || d.contains("isolated not needed")) continue
-                    val motivo = when (e.reason) {
-                        ApplicationExitInfo.REASON_CRASH -> "CRASH (erro no app)"
-                        ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH NATIVO"
-                        ApplicationExitInfo.REASON_ANR -> "ANR (app travou)"
-                        ApplicationExitInfo.REASON_LOW_MEMORY -> "POUCA MEMÓRIA"
-                        ApplicationExitInfo.REASON_SIGNALED -> "MORTO PELO SISTEMA (sinal)"
-                        ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "USO EXCESSIVO DE RECURSOS"
-                        ApplicationExitInfo.REASON_USER_REQUESTED -> "PEDIDO DO USUÁRIO / TAREFA REMOVIDA"
-                        ApplicationExitInfo.REASON_EXIT_SELF -> "O PRÓPRIO APP SE ENCERROU"
-                        ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "DEPENDÊNCIA MORREU"
-                        ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "MUDANÇA DE PERMISSÃO"
-                        ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "FALHA AO INICIAR"
-                        ApplicationExitInfo.REASON_OTHER -> "OUTRO"
-                        else -> "DESCONHECIDO (${e.reason})"
-                    }
-                    sb.append("• ").append(motivo).append(" — há ").append((agora - e.timestamp) / 1000).append("s (importância ").append(e.importance).append(")\n")
-                    if (d.isNotEmpty()) sb.append("  ").append(d).append("\n")
-                }
-            }
-            val ev = getSharedPreferences("haven_diag", Context.MODE_PRIVATE).getString("ev", "") ?: ""
-            if (ev.isNotEmpty()) {
-                if (sb.isNotEmpty()) sb.append("\n")
-                sb.append("Últimos eventos:\n").append(ev)
-            }
-            getSharedPreferences("haven_diag", Context.MODE_PRIVATE).edit().remove("ev").commit()
-            if (sb.isEmpty()) return
-            AlertDialog.Builder(this)
-                .setTitle("Por que o app fechou")
-                .setMessage(sb.toString().trim())
-                .setPositiveButton("OK", null)
-                .show()
         } catch (e: Throwable) {}
     }
 

@@ -153,6 +153,10 @@ try:
                   '<uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />'):
         if linha not in x:
             x = x.replace("<application", linha + "\n    <application", 1)
+    # download de anexos: no Android 9 ou menor precisa de permissão pra gravar em Downloads (10+ não precisa)
+    linha_dl = '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />'
+    if linha_dl not in x:
+        x = x.replace("<application", linha_dl + "\n    <application", 1)
     if "HavenMediaListener" not in x:
         leitor = ('    <service android:name=".HavenMediaListener" android:exported="true" android:label="HAVEN" '
                   'android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">\n'

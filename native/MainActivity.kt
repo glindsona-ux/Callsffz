@@ -2,12 +2,17 @@ package __PACOTE__
 
 import android.Manifest
 import android.app.AlertDialog
+import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.webkit.CookieManager
+import android.webkit.URLUtil
+import android.widget.Toast
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import androidx.core.app.ActivityCompat
@@ -22,9 +27,15 @@ class MainActivity : BridgeActivity() {
         registerPlugin(HavenAtividadePlugin::class.java) // atividade: jogo aberto / música tocando (nativo)
         super.onCreate(savedInstanceState)
         protegerMotorDoWebView()
+        ligarDownloads()
         marcar("onCreate (" + (if (savedInstanceState == null) "do zero" else "recriada") + ")")
         abrirLink(intent)
         abrirNotificacao(intent, frio = true)
+        // Android 9 ou menor: precisa de permissão pra salvar o arquivo baixado na pasta Downloads (10+ não precisa)
+        if (Build.VERSION.SDK_INT <= 28 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 7002)
+        }
         // Android 13+: sem essa permissão a notificação "Você está em call" não aparece
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -84,6 +95,61 @@ class MainActivity : BridgeActivity() {
                 }
             })
         } catch (e: Throwable) {}
+    }
+
+
+    /**
+     * DOWNLOAD DE ARQUIVOS (anexos do chat). O WebView do Android NÃO baixa nada sozinho: sem um DownloadListener o toque no
+     * arquivo simplesmente não faz nada. Aqui o download vai pro gerenciador do Android (pasta Downloads, com notificação),
+     * levando o login (cookie) do app, porque os anexos só abrem pra quem está logado e pode ver o canal.
+     */
+    private fun ligarDownloads() {
+        try {
+            bridge?.webView?.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                baixarArquivo(url, userAgent, contentDisposition, mimeType)
+            }
+        } catch (e: Throwable) { marcar("falha ao ligar downloads: " + e.javaClass.simpleName) }
+    }
+
+    /** Nome do arquivo: ?n= do link (nome original) > filename* / filename do servidor > palpite do Android. */
+    private fun nomeDoDownload(url: String, cd: String?, mime: String?): String {
+        var n: String? = null
+        try { n = Uri.parse(url).getQueryParameter("n") } catch (e: Throwable) {}
+        if (n.isNullOrBlank() && !cd.isNullOrBlank()) {
+            try {
+                val a = Regex("filename\\*\\s*=\\s*UTF-8''([^;]+)", RegexOption.IGNORE_CASE).find(cd)?.groupValues?.get(1)
+                n = if (a != null) java.net.URLDecoder.decode(a.trim(), "UTF-8")
+                    else Regex("filename\\s*=\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(cd)?.groupValues?.get(1)
+            } catch (e: Throwable) {}
+        }
+        if (n.isNullOrBlank()) n = URLUtil.guessFileName(url, cd, mime)
+        n = n!!.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_").trim().trimStart('.')
+        if (n.length > 120) n = n.takeLast(120)
+        return if (n.isBlank()) "arquivo" else n
+    }
+
+    private fun baixarArquivo(url: String, userAgent: String?, contentDisposition: String?, mimeType: String?) {
+        try {
+            if (!url.startsWith("https://") && !url.startsWith("http://")) {
+                Toast.makeText(this, "Não consegui baixar este arquivo.", Toast.LENGTH_SHORT).show(); return
+            }
+            val nome = nomeDoDownload(url, contentDisposition, mimeType)
+            val req = DownloadManager.Request(Uri.parse(url))
+            val cookie = CookieManager.getInstance().getCookie(url)
+            if (!cookie.isNullOrEmpty()) req.addRequestHeader("Cookie", cookie)
+            if (!userAgent.isNullOrEmpty()) req.addRequestHeader("User-Agent", userAgent)
+            if (!mimeType.isNullOrEmpty() && mimeType != "application/octet-stream") req.setMimeType(mimeType)
+            req.setTitle(nome)
+            req.setDescription("HAVEN")
+            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, nome)
+            (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
+            Toast.makeText(this, "Baixando $nome…", Toast.LENGTH_SHORT).show()
+            marcar("download iniciado: $nome")
+        } catch (e: Throwable) {
+            marcar("falha no download: " + e.javaClass.simpleName + " " + (e.message ?: ""))
+            Toast.makeText(this, "Não consegui baixar o arquivo.", Toast.LENGTH_SHORT).show()
+        }
     }
 
     /**
